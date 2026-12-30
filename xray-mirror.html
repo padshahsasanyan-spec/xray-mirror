@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>X-Ray Mirror</title>
+<style>
+*{box-sizing:border-box;margin:0}
+html,body{height:100%;background:#010611;color:#cdefff;font-family:"Avenir Next",system-ui,sans-serif;overflow:hidden}
+video,canvas{position:fixed;inset:0;width:100%;height:100%}
+video{object-fit:cover;transform:scaleX(-1);filter:grayscale(1) brightness(.45) sepia(1) hue-rotate(175deg) saturate(2.2)}
+video:not(.on){visibility:hidden}
+header,footer{position:fixed;left:0;right:0;z-index:2;text-align:center;padding:16px}
+header{top:env(safe-area-inset-top)}
+h1{font-weight:200;font-size:26px;letter-spacing:.08em;text-shadow:0 0 16px #0cf}
+#status{font-size:14px;margin-top:6px;opacity:.85}
+footer{bottom:env(safe-area-inset-bottom);display:flex;gap:12px;justify-content:center}
+button{flex:1;max-width:190px;padding:15px;border-radius:40px;border:1px solid #38dfff;background:#031c34cc;color:#e8fbff;font:600 16px inherit;box-shadow:0 0 18px #0bf5 inset}
+button:disabled{opacity:.35}
+button:focus-visible{outline:3px solid #fff}
+</style></head><body>
+<video id="v" playsinline muted></video><canvas id="c"></canvas>
+<header><h1>X-Ray Mirror</h1><p id="status" role="status">Press Start Camera. Video stays on your device.</p></header>
+<footer><button id="start">Start Camera</button><button id="stop" disabled>Stop Camera</button></footer>
+<script type="module">
+import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js';
+const CDN='https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+const MODELS='https://storage.googleapis.com/mediapipe-models/';
+const $=id=>document.getElementById(id), v=$('v'), say=t=>$('status').textContent=t;
+const V=(x=0,y=0,z=0)=>new THREE.Vector3(x,y,z);
+
+const renderer=new THREE.WebGLRenderer({canvas:$('c'),alpha:true,antialias:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+const scene=new THREE.Scene(), cam=new THREE.OrthographicCamera(-1,1,1,-1,-5000,5000);
+function resize(){const w=innerWidth,h=innerHeight;renderer.setSize(w,h,false);
+  Object.assign(cam,{left:-w/2,right:w/2,top:h/2,bottom:-h/2});cam.updateProjectionMatrix();}
+addEventListener('resize',resize);resize();
+
+// Fresnel X-ray material: faint centre, bright edges
+const xray=new THREE.ShaderMaterial({transparent:true,depthWrite:false,blending:THREE.AdditiveBlending,side:THREE.DoubleSide,
+ vertexShader:`varying vec3 n;void main(){n=normalize(normalMatrix*normal);gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
+ fragmentShader:`varying vec3 n;void main(){float f=pow(1.-abs(normalize(n).z),1.6);gl_FragColor=vec4(mix(vec3(0.,.3,1.),vec3(.55,1.,1.),f),.16+.8*f);}`});
+const mesh=(g,p)=>{const m=new THREE.Mesh(g,xray);p&&p.add(m);return m};
+const ball=(p,r,x,y,z,sx=1,sy=1,sz=1)=>{const m=mesh(new THREE.SphereGeometry(r,18,14),p);m.position.set(x,y,z);m.scale.set(sx,sy,sz);return m};
+const tube=(p,pts,r)=>mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts.map(a=>V(...a))),24,r,7),p);
+
+// Long bone of length 1 along Y, with flared joint ends
+const boneGeo=new THREE.LatheGeometry([[0,-.5],[.8,-.49],[1.25,-.45],[1,-.39],[.55,-.3],[.42,0],[.55,.3],[1,.39],[1.3,.45],[.8,.49],[0,.5]].map(p=>new THREE.Vector2(...p)),14);
+const UP=V(0,1,0), bones=[];
+function bone(a,b,r,off=0,set='p'){const m=mesh(boneGeo,scene);bones.push({m,a,b,r,off,set});}
+// Arms and legs: [from,to,radius as fraction of shoulder width, side offset]
+bone(11,13,.065);bone(12,14,.065);bone(23,25,.08);bone(24,26,.08);
+for(const o of[-.035,.035]){bone(13,15,.032,o);bone(14,16,.032,o);bone(25,27,.042,o);bone(26,28,.042,o);}
+bone(27,31,.04);bone(28,32,.04);
+for(const h of['h0','h1'])for(const f of[[0,1,2,3,4],[0,5,6,7,8],[0,9,10,11,12],[0,13,14,15,16],[0,17,18,19,20]])
+  for(let i=0;i<4;i++)bone(f[i],f[i+1],i?.017:.021,0,h);
+
+// Torso in local units: x in shoulder widths, y 0 (hips) to 1 (shoulders)
+const torso=new THREE.Group();scene.add(torso);
+for(let i=0;i<19;i++){const y=.05+i*.055,z=-.14-Math.sin(y*5)*.04;
+  ball(torso,.05,0,y,z,1,.42,.8);ball(torso,.018,0,y,z-.06,1,.8,2);}
+for(let i=0;i<10;i++){const y=.94-i*.055,w=.2+.2*Math.sin((i+1.5)/12*Math.PI);
+  for(const s of[-1,1])tube(torso,[[0,y,-.16],[s*w*.8,y-.01,-.14],[s*w,y-.05,0],[s*w*.7,y-.09,.15],[i<7?s*.04:s*w*.35,y-(i<7?.07:.11),.17]],.011);}
+tube(torso,[[0,.91,.18],[0,.75,.19],[0,.54,.18]],.028);
+for(const s of[-1,1]){
+  tube(torso,[[0,.93,.17],[s*.18,.97,.14],[s*.34,.96,.08],[s*.48,1,0]],.025);
+  tube(torso,[[s*.12,.93,-.19],[s*.4,.96,-.14],[s*.22,.68,-.2],[s*.12,.93,-.19]],.018);
+  tube(torso,[[s*.06,.1,-.14],[s*.25,.22,-.1],[s*.33,.14,.03],[s*.2,.02,.08],[s*.02,-.07,.12]],.038);
+  tube(torso,[[s*.06,.04,-.15],[s*.22,.02,-.04],[s*.2,-.09,.05],[s*.02,-.07,.12]],.03);
+  ball(torso,.06,s*.22,0,0);
+}
+
+// Skull in local units of face width, origin between the ears
+const skull=new THREE.Group(), jaw=new THREE.Group();scene.add(skull);skull.add(jaw);
+ball(skull,.52,0,.2,-.12,.98,1,1.08);
+for(const s of[-1,1]){const eye=mesh(new THREE.TorusGeometry(.13,.035,8,24),skull);eye.position.set(s*.19,.08,.38);
+  tube(skull,[[s*.33,.05,.35],[s*.47,-.08,.2],[s*.48,-.03,-.08]],.035);
+  tube(skull,[[s*.3,0,.36],[s*.22,-.2,.39],[s*.12,-.3,.4]],.04);}
+tube(skull,[[0,.04,.42],[-.08,-.18,.45],[0,-.14,.46],[.08,-.18,.45],[0,.04,.42]],.018);
+for(let i=-4;i<=4;i++){const x=i*.052,z=.43-x*x*1.6;ball(skull,.025,x,-.33,z,.9,1.7,.7);ball(jaw,.024,x,-.42,z-.01,.9,1.5,.7);}
+tube(jaw,[[-.43,-.08,-.05],[-.37,-.4,.08],[-.2,-.54,.33],[0,-.57,.4],[.2,-.54,.33],[.37,-.4,.08],[.43,-.08,-.05]],.05);
+const neck=[...Array(5)].map(()=>ball(scene,1,0,0,0));
+
+// Smoothing per tracked set
+const state={};
+function smooth(key,lm,dw,dh){
+  if(!lm){delete state[key];return null}
+  const now=lm.map(p=>{const q=V((.5-p.x)*dw,(.5-p.y)*dh,-p.z*dw);q.vis=p.visibility??1;return q});
+  const old=state[key];
+  if(old)now.forEach((q,i)=>{const k=Math.min(.9,.35+q.distanceTo(old[i])/60),vis=q.vis;q.lerpVectors(old[i],q,k);q.vis=vis});
+  return state[key]=now;
+}
+const seen=p=>p&&p.vis>.5;
+const orient=(g,x,y)=>{y=y.clone().normalize();const z=x.clone().cross(y).normalize();g.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(y.clone().cross(z),y,z))};
+
+function draw(S){
+  const P=S.p; let sw=innerWidth*.45;
+  torso.visible=false;
+  let chest=null;
+  if(P&&seen(P[11])&&seen(P[12])){
+    chest=P[11].clone().add(P[12]).multiplyScalar(.5);
+    const across=P[11].clone().sub(P[12]); if(across.x<0)across.negate();
+    sw=across.length();
+    // Hips are often out of frame in selfies, so estimate them
+    const hips=seen(P[23])&&seen(P[24])?P[23].clone().add(P[24]).multiplyScalar(.5):chest.clone().add(V(0,-sw*1.45,0));
+    const up=chest.clone().sub(hips);
+    torso.visible=true;torso.position.copy(hips);orient(torso,across,up);torso.scale.set(sw,up.length(),sw);
+  }
+  for(const b of bones){const L=S[b.set],a=L&&L[b.a],c=L&&L[b.b];
+    b.m.visible=!!(seen(a)&&seen(c)); if(!b.m.visible)continue;
+    const d=c.clone().sub(a),len=d.length(),side=V(-d.y,d.x,0).normalize().multiplyScalar(b.off*sw);
+    b.m.position.copy(a).addScaledVector(d,.5).add(side);
+    b.m.quaternion.setFromUnitVectors(UP,d.normalize());
+    b.m.scale.set(b.r*sw*.7,len,b.r*sw*.7);
+  }
+  const F=S.f; skull.visible=!!F;
+  if(F){const x=F[234].clone().sub(F[454]),w=x.length(),y=F[10].clone().sub(F[152]);
+    skull.position.copy(F[234]).add(F[454]).multiplyScalar(.5);orient(skull,x,y);skull.scale.setScalar(w*1.05);
+    jaw.position.y=-Math.min(.2,F[13].distanceTo(F[14])/w);
+  }
+  neck.forEach((n,i)=>{n.visible=!!(F&&chest);if(!n.visible)return;
+    n.position.lerpVectors(chest,skull.position,.1+i*.17);n.scale.set(sw*.055,sw*.025,sw*.045)});
+}
+
+let ai, stream, raf, run=0, last=-1, tick=0, hands=[], face=null;
+async function load(){
+  const {FilesetResolver,PoseLandmarker,HandLandmarker,FaceLandmarker}=await import(CDN+'/vision_bundle.mjs');
+  const fs=await FilesetResolver.forVisionTasks(CDN+'/wasm');
+  const opt=(path,extra)=>({baseOptions:{modelAssetPath:MODELS+path,delegate:'GPU'},runningMode:'VIDEO',...extra});
+  return {
+    pose:await PoseLandmarker.createFromOptions(fs,opt('pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task')),
+    hand:await HandLandmarker.createFromOptions(fs,opt('hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task',{numHands:2})),
+    face:await FaceLandmarker.createFromOptions(fs,opt('face_landmarker/face_landmarker/float16/1/face_landmarker.task'))
+  };
+}
+function loop(){
+  raf=requestAnimationFrame(loop);
+  if(v.readyState<2||v.currentTime===last)return;
+  last=v.currentTime;
+  const t=performance.now(), s=Math.max(innerWidth/v.videoWidth,innerHeight/v.videoHeight);
+  const dw=v.videoWidth*s, dh=v.videoHeight*s;
+  const pose=ai.pose.detectForVideo(v,t).landmarks[0];
+  // Alternate hand and face models to keep phones responsive
+  if(tick++%2)hands=ai.hand.detectForVideo(v,t).landmarks;
+  else face=ai.face.detectForVideo(v,t).faceLandmarks[0];
+  const S={p:smooth('p',pose,dw,dh),f:smooth('f',face,dw,dh),h0:smooth('h0',hands[0],dw,dh),h1:smooth('h1',hands[1],dw,dh)};
+  draw(S);renderer.render(scene,cam);
+  say(S.p||S.f||S.h0?'Tracking. Step back to see more of your skeleton.':'Looking for you. Face the camera in good light.');
+}
+function stop(message='Camera stopped.'){
+  run++;cancelAnimationFrame(raf);stream?.getTracks().forEach(t=>t.stop());stream=null;
+  v.srcObject=null;v.classList.remove('on');renderer.clear();
+  for(const k in state)delete state[k];hands=[];face=null;last=-1;
+  $('start').disabled=false;$('stop').disabled=true;say(message);
+}
+$('start').onclick=async()=>{
+  const mine=++run;$('start').disabled=true;$('stop').disabled=false;
+  try{
+    say('Waiting for camera permission…');
+    const s=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:{ideal:960},height:{ideal:720}},audio:false});
+    if(mine!==run){s.getTracks().forEach(t=>t.stop());return}
+    stream=s;v.srcObject=s;v.classList.add('on');await v.play();
+    say('Loading tracking models. The first time takes a little while.');
+    ai??=await load();
+    if(mine===run)loop();
+  }catch(e){
+    if(mine!==run)return;
+    stop(e.name==='NotAllowedError'?'Camera access was blocked. Allow it in your browser settings, then try again.':
+      !navigator.mediaDevices?'Open this page over https in Safari or Chrome.':'Could not start: '+e.message);
+  }
+};
+</script></body></html>
