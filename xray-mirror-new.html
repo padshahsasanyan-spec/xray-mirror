@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>3D Medical Vision</title>
+<style>
+:root{color-scheme:dark;--cyan:#48eaff;--bg:#07111d}
+*{box-sizing:border-box}html,body{margin:0;min-height:100%;background:var(--bg);color:#eefaff;font-family:system-ui,-apple-system,sans-serif}
+body{padding:16px 14px 30px}.wrap{max-width:850px;margin:auto}
+h1{font-size:clamp(24px,5vw,38px);margin:8px 0 4px;text-align:center}
+.sub{text-align:center;color:#a8c3d5;margin:0 0 18px;font-size:14px}
+.panel{background:#101f30;border:1px solid #25445b;border-radius:18px;padding:14px;margin:12px 0;box-shadow:0 12px 32px #0005}
+.tabs{display:flex;gap:8px}.tabs button{flex:1}
+button,.filelabel{border:1px solid #2e7894;background:#102c42;color:#e9fbff;border-radius:12px;padding:12px 14px;font:600 15px system-ui;cursor:pointer}
+button.primary{background:linear-gradient(120deg,#075a77,#123e6a);border-color:#49dcff}
+button:disabled{opacity:.45;cursor:not-allowed}
+.stage{position:relative;width:100%;aspect-ratio:9/12;max-height:68vh;margin:auto;background:#030a12;border-radius:15px;overflow:hidden}
+.stage video,.stage canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+.stage canvas{pointer-events:none}
+#empty{position:absolute;inset:0;display:grid;place-items:center;text-align:center;color:#8eafc3;padding:24px}
+.controls{display:flex;flex-wrap:wrap;gap:9px;align-items:center;margin-top:12px}
+.controls button,.controls .filelabel{flex:1;min-width:130px;text-align:center}
+input[type=file]{display:none}
+label.control{display:flex;gap:8px;align-items:center;color:#c6d9e5;font-size:14px}
+select,input[type=range]{accent-color:#40dfff}
+select{background:#0b1a29;color:white;border:1px solid #31536a;padding:9px;border-radius:9px}
+.note{font-size:12px;color:#9bb4c4;line-height:1.7}
+.status{color:#73e6ff;min-height:24px;font-size:13px;margin-top:10px}
+#download{display:none}
+</style>
+</head>
+<body><main class="wrap">
+<h1>3D Medical Vision</h1>
+<p class="sub">نمایش گرافیکی آناتومی صورت • ابزار تولید محتوای آموزشی</p>
+<div class="panel">
+<div class="tabs">
+<button class="primary" id="liveTab">دوربین زنده</button>
+<button id="videoTab">ویدیوی ضبط‌شده</button>
+</div>
+<div class="stage" id="stage">
+<video id="media" playsinline muted></video>
+<canvas id="overlay"></canvas>
+<div id="empty">برای شروع، دوربین را فعال کنید<br>یا یک ویدیو انتخاب کنید.</div>
+</div>
+<div class="controls">
+<button class="primary" id="start">شروع دوربین</button>
+<button id="stop" disabled>توقف</button>
+<label class="filelabel" for="file">انتخاب ویدیو</label><input id="file" type="file" accept="video/*">
+<button id="play" disabled>پخش ویدیو</button>
+<button id="record" disabled>ضبط خروجی</button>
+<a id="download" class="filelabel" download="medical-vision.webm">دانلود خروجی</a>
+</div>
+<div class="controls">
+<label class="control">سبک نمایش
+<select id="style"><option value="natural">آناتومیک قرمز و آبی</option><option value="cinema">سینمایی آبی نورانی</option></select>
+</label>
+<label class="control">شدت افکت <input id="intensity" type="range" min="30" max="100" value="80"></label>
+</div>
+<div class="status" id="status">آماده. برای پردازش چهره، اینترنت لازم است تا مدل تشخیص بارگذاری شود.</div>
+<p class="note">این برنامه فقط یک جلوه گرافیکی تقریبی و آموزشی است. رگ‌های واقعی فرد را تصویربرداری یا تشخیص نمی‌دهد و برای تشخیص، درمان یا تصمیم پزشکی مناسب نیست. در حالت ویدیو، ضبط خروجی با پشتیبانی مرورگر از MediaRecorder انجام می‌شود.</p>
+</div>
+</main>
+<script type="module">
+import {FilesetResolver,FaceLandmarker} from 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs';
+const $=id=>document.getElementById(id), video=$('media'), canvas=$('overlay'),ctx=canvas.getContext('2d');
+let landmarker=null,stream=null,raf=0,mode='live',running=false,recorder=null,chunks=[],outputURL=null;
+const status=t=>$('status').textContent=t;
+async function model(){
+ if(landmarker)return landmarker;
+ status('در حال بارگذاری مدل تشخیص نقاط صورت…');
+ const files=await FilesetResolver.forVisionTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm');
+ landmarker=await FaceLandmarker.createFromOptions(files,{baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task',delegate:'GPU'},runningMode:'VIDEO',numFaces:1});
+ return landmarker;
+}
+function size(){const r=canvas.getBoundingClientRect(),d=Math.min(devicePixelRatio||1,2);canvas.width=Math.round(r.width*d);canvas.height=Math.round(r.height*d);ctx.setTransform(d,0,0,d,0,0)}
+new ResizeObserver(size).observe(canvas);size();
+function point(lm,i,w,h){return {x:lm[i].x*w,y:lm[i].y*h}}
+function curve(points,color,width,glow=0,alpha=1){
+ ctx.save();ctx.globalAlpha=alpha;ctx.strokeStyle=color;ctx.lineWidth=width;ctx.lineCap='round';ctx.lineJoin='round';
+ if(glow){ctx.shadowColor=color;ctx.shadowBlur=glow}
+ ctx.beginPath();points.forEach((p,i)=>i?ctx.lineTo(p.x,p.y):ctx.moveTo(p.x,p.y));ctx.stroke();ctx.restore();
+}
+function branch(a,b,c,color,w,glow,alpha){curve([a,b,c],color,w,glow,alpha)}
+function draw(lm){
+ const W=canvas.clientWidth,H=canvas.clientHeight;ctx.clearRect(0,0,W,H);if(!lm)return;
+ const p=i=>point(lm,i,W,H),style=$('style').value,int=+$('intensity').value/100;
+ // Face contour anchors: temples, cheek, jaw and nose. Paths are illustrative overlays.
+ const L=[p(234),p(93),p(132),p(172),p(136),p(150)];
+ const R=[p(454),p(323),p(361),p(397),p(365),p(379)];
+ const blue=style==='natural'?'#48aaff':'#50eaff',red=style==='natural'?'#ed526c':'#a5f7ff';
+ const glow=style==='natural'?5:18;
+ const center=p(1);
+ const paths=[
+ [p(234),p(127),p(116),p(50)],
+ [p(234),p(93),p(123),p(147)],
+ [p(147),p(205),p(187),p(98)],
+ [p(98),p(50),p(101),p(109)],
+ [p(454),p(356),p(345),p(280)],
+ [p(454),p(323),p(352),p(376)],
+ [p(376),p(425),p(411),p(327)],
+ [p(327),p(280),p(330),p(338)]
+ ];
+ paths.forEach((path,i)=>curve(path,i%2?red:blue,style==='natural'?2.3:3.1,glow,int*.85));
+ // finer branches around cheeks and forehead
+ for(const side of [1,-1]){
+  const temple=p(side===1?234:454),cheek=p(side===1?205:425),jaw=p(side===1?172:397),fore=p(side===1?109:338);
+  branch(temple,{x:temple.x+(cheek.x-temple.x)*.35,y:temple.y+12},{x:cheek.x,y:cheek.y-7},blue,1.7,glow*.7,int*.8);
+  branch(cheek,{x:cheek.x+(jaw.x-cheek.x)*.45,y:cheek.y+18},jaw,red,1.5,glow*.7,int*.75);
+  branch(fore,{x:fore.x+(temple.x-fore.x)*.5,y:fore.y-10},temple,red,1.5,glow*.7,int*.7);
+ }
+ // subtle central facial vessel paths
+ curve([p(10),p(151),p(6),p(197)],blue,1.5,glow*.7,int*.65);
+ curve([p(168),p(6),p(197),p(4)],red,1.4,glow*.7,int*.55);
+}
+function frame(){
+ raf=requestAnimationFrame(frame);
+ if(video.readyState<2||video.paused&&mode==='video')return;
+ try{const result=landmarker.detectForVideo(video,performance.now());draw(result.faceLandmarks?.[0]);}
+ catch(e){status('ردیابی موقتاً متوقف شد: '+e.message)}
+}
+async function startLive(){
+ mode='live';$('empty').style.display='none';$('start').disabled=true;
+ try{await model();stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:{ideal:1280},height:{ideal:720}},audio:false});
+ video.srcObject=stream;video.muted=true;await video.play();running=true;frame();$('stop').disabled=false;$('record').disabled=false;status('دوربین فعال است؛ چهره را روبه‌روی دوربین نگه دارید.');}
+ catch(e){$('start').disabled=false;status('دوربین اجرا نشد: '+e.message)}
+}
+function stopAll(){cancelAnimationFrame(raf);running=false;if(stream){stream.getTracks().forEach(t=>t.stop());stream=null}video.pause();video.srcObject=null;$('stop').disabled=true;$('start').disabled=false;$('record').disabled=true;ctx.clearRect(0,0,canvas.width,canvas.height);status('متوقف شد.')}
+$('start').onclick=startLive;$('stop').onclick=stopAll;
+$('liveTab').onclick=()=>{mode='live';$('liveTab').classList.add('primary');$('videoTab').classList.remove('primary');status('حالت دوربین زنده را شروع کنید.')};
+$('videoTab').onclick=()=>{mode='video';$('videoTab').classList.add('primary');$('liveTab').classList.remove('primary');status('یک ویدیو انتخاب کنید تا افکت روی آن اعمال شود.')};
+$('file').onchange=async e=>{const f=e.target.files[0];if(!f)return;stopAll();mode='video';video.srcObject=null;video.src=URL.createObjectURL(f);video.muted=false;video.controls=true;video.loop=false;await model();await video.play().catch(()=>{});$('empty').style.display='none';$('play').disabled=false;$('record').disabled=false;frame();status('ویدیو بارگذاری شد. برای پخش یا ضبط خروجی از دکمه‌ها استفاده کنید.')};
+$('play').onclick=()=>{video.play();frame()};
+$('record').onclick=()=>{
+ if(!canvas.captureStream||!window.MediaRecorder){status('مرورگر این دستگاه ضبط خروجی را پشتیبانی نمی‌کند.');return}
+ const tracks=[...canvas.captureStream(30).getVideoTracks()];
+ try{const src=video.captureStream?.();if(src)tracks.push(...src.getAudioTracks())}catch{}
+ const out=new MediaStream(tracks);let mime=MediaRecorder.isTypeSupported('video/webm;codecs=vp9,opus')?'video/webm;codecs=vp9,opus':'video/webm';
+ chunks=[];recorder=new MediaRecorder(out,{mimeType:mime});recorder.ondataavailable=e=>{if(e.data.size)chunks.push(e.data)};
+ recorder.onstop=()=>{if(outputURL)URL.revokeObjectURL(outputURL);outputURL=URL.createObjectURL(new Blob(chunks,{type:'video/webm'}));$('download').href=outputURL;$('download').style.display='inline-block';$('download').textContent='دانلود ویدیوی خروجی';status('ضبط تمام شد؛ خروجی آماده دانلود است.')};
+ recorder.start();$('record').disabled=true;status('ضبط خروجی شروع شد. پس از پایان ویدیو، دوباره دکمه ضبط را بزنید تا فایل نهایی ساخته شود.');
+ video.onended=()=>{if(recorder?.state==='recording')recorder.stop();$('record').disabled=false};
+ $('record').textContent='پایان ضبط';
+ $('record').onclick=()=>{if(recorder?.state==='recording')recorder.stop();$('record').disabled=false;$('record').textContent='ضبط خروجی'};
+};
+window.addEventListener('beforeunload',()=>{stopAll();if(outputURL)URL.revokeObjectURL(outputURL)});
+</script></body></html>
